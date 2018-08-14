@@ -3,7 +3,13 @@
 分别在子线程并行通知请求项目可以被执行，并最后在主线程通知所有请求已完成，用mergeArray操作符。
 
 **适用场景举例：**
+
 一个页面需要请求多个接口，等所有接口的数据都返回了再合并处理刷新UI。
+
+**使用mergeArray操作符：**
+
+merge图解（摘自网上）：
+![merge](https://github.com/bringogo/myblog/blob/master/pics/rx/rxjava_merge.png)
 
 **代码：**
 ```
