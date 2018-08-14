@@ -14,8 +14,6 @@ merge图解（摘自网上）：
 **代码：**
 ```
 public class Merger {
-    private AtomicInteger count;
-
     /**
      * callback接口，用于通知对项目执行操作与merge的完成
      */
@@ -23,24 +21,34 @@ public class Merger {
         /**
          * 通知'项目可以被执行操作'，运行在子线程。
          *
-         * @param item  通过{@link #merge(List, Callback)}传递进来的item
-         * @param lock  锁对象，需要执行操作之后（成功或者失败）都需要执行lock.notify()
+         * @param item  通过{@link #merge(List, Callback)}传递进来的List里的item
+         * @param doWorkCallback  执行操作之后（例如成功与失败）回调的接口
          */
-        void doWork(Object item, Object lock);
+        void doWork(Object item, DoWorkCallback doWorkCallback);
 
         /**
-         * 通知'所有项目都被执行完'，即merge操作完成，运行在主线程
+         * 通知'所有项目都被执行完'，即merge操作完成，运行在主线程。
          */
         void onComplete();
     }
 
     /**
+     * 单个项目被执行完成后的callback接口
+     */
+    public interface DoWorkCallback {
+        /**
+         * 单个项目被执行完成后调用
+         */
+        void next();
+    }
+
+    /**
      * 请求merge多个项目并通过callback通知执行操作与完成
      *
-     * <p>当回调{@link Callback#doWork(Object, Object)}时，请根据项目实例执行操作，
-     * 并在请求成功或者失败时通过Object.notify()。
+     * <p>当回调{@link Callback#doWork(Object, DoWorkCallback)}时，请根据项目实例执行操作，
+     * 并在操作完成后（例如网路请求成功或者失败）回调callback.next()
      *
-     * <p>当所有的项目都被执行完成后，{@link Callback#onComplete()}会被回调。
+     * <p>当所有的项目都被执行完成后会执行{@link Callback#onComplete()}
      *
      * @param items 项目列表
      * @param callback merge回调
@@ -52,35 +60,33 @@ public class Merger {
         }
 
         int size = items.size();
-        count = new AtomicInteger(size);
+        final AtomicInteger count = new AtomicInteger(size);
         Observable[] observables = new Observable[size];
 
         // 遍历项目列表形成Observable数组并指定运行在io线程
         for (int i = 0; i < size; i++) {
             final Object item = items.get(i);
-            Observable observable = Observable.create(new ObservableOnSubscribe<Object>() {
+            Observable observable = Observable.create(new ObservableOnSubscribe<Integer>() {
                 @Override
-                public void subscribe(ObservableEmitter<Object> emitter) throws Exception {
-                    synchronized (item) {
-                        // 通知该项目可以被执行了，复用request作为lock
-                        callback.doWork(item, item);
-                        // 等待request被执行完毕，并获得notify
-                        item.wait();
-                    }
-                    emitter.onNext(new Object());
-                    count.decrementAndGet();
+                public void subscribe(final ObservableEmitter<Integer> emitter) throws Exception {
+                    callback.doWork(item, new DoWorkCallback() {
+                        @Override
+                        public void next() {
+                            emitter.onNext(count.decrementAndGet());
+                        }
+                    });
                 }
             });
             observables[i] = observable.subscribeOn(Schedulers.io());
         }
 
-        // merge Observable列表并在所有操作执行完毕后通知'完成'
+        // 合并Observable列表并在所有操作执行完毕后通知'完成'
         Observable.mergeArray(observables)
                 .observeOn(AndroidSchedulers.mainThread())
-                .subscribe(new Consumer<Object>() {
+                .subscribe(new Consumer<Integer>() {
                     @Override
-                    public void accept(Object o) throws Exception {
-                        if (count.get() == 0) {
+                    public void accept(Integer count) throws Exception {
+                        if (count == 0) {
                             callback.onComplete();
                         }
                     }
@@ -107,72 +113,54 @@ public class DataSource {
 
         merger.merge(requests, new Merger.Callback() {
             @Override
-            public void doWork(final Object item, final Object lock) {
-                // NOTE：根据httpRequest分类请求数据，传入lock
+            public void doWork(final Object item, final Merger.DoWorkCallback doWorkCallback) {
+                // NOTE：根据httpRequest分类请求数据
                 if (item == aRequest) {
-                    requestA(aRequest, lock);
+                    requestA(aRequest, doWorkCallback);
                 } else if (item == bRequest) {
-                    requestB(bRequest, lock);
+                    requestB(bRequest, doWorkCallback);
                 }
             }
 
             @Override
             public void onComplete() {
-                mergeData();
+                // marge dataA 与 dataB，并通知view刷新
             }
         });
     }
 
     // 对request执行操作，即请求数据
-    private void requestA(final HttpRequest httpRequest, final Object lock) {
-        HttpUtilNew.doPost(httpRequest, new HttpResponseHandler<DataA>() {
+    private void requestA(final HttpRequest httpRequest, final Merger.DoWorkCallback doWorkCallback) {
+        HttpUtil.doPost(httpRequest, new HttpResponseHandler<DataA>() {
             @Override
             protected void onFailure(Rong360AppException e) {
-                // NOTE：必须同步lock并notify()
-                synchronized (lock) {
-                    // make a toast ?
-
-                    lock.notify();
-                }
+                // make a toast ?
+                doWorkCallback.next();
             }
 
             @Override
             public void onSuccess(DataA data) throws Exception {
-                // NOTE：必须同步lock并notify()
-                synchronized (lock) {
-                    dataA = data; // 保存数据
-                    lock.notify();
-                }
+                dataA = data; // 保存数据
+                doWorkCallback.next();
             }
         });
     }
 
     // 对request执行操作，即请求数据
-    private void requestB(final HttpRequest httpRequest, final Object lock) {
-        HttpUtilNew.doPost(httpRequest, new HttpResponseHandler<DataB>() {
+    private void requestB(final HttpRequest httpRequest, final Merger.DoWorkCallback doWorkCallbackk) {
+        HttpUtil.doPost(httpRequest, new HttpResponseHandler<DataB>() {
             @Override
             protected void onFailure(Rong360AppException e) {
-                // NOTE：必须同步lock并notify()
-                synchronized (lock) {
-                    // make a toast ?
-
-                    lock.notify();
-                }
+                // make a toast ?
+                doWorkCallback.next();
             }
 
             @Override
             public void onSuccess(DataB data) throws Exception {
-                // NOTE：必须同步lock并notify()
-                synchronized (lock) {
-                    dataB = data; // 保存数据
-                    lock.notify();
-                }
+                dataB = data; // 保存数据
+                doWorkCallback.next();
             }
         });
-    }
-
-    private void mergeData() {
-        // marge dataA 与 dataB，并通知view刷新
     }
 }
 ```
